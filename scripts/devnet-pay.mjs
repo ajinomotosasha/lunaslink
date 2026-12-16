@@ -25,7 +25,7 @@ async function rpc(method, params) {
 }
 // ed25519 on-curve check for PDA derivation
 const P = 2n ** 255n - 19n;
-const D = (121665n * modInv(121666n)) % P;
+const D = (P - (121665n * modInv(121666n)) % P) % P; // d = -121665/121666 mod p
 function modInv(a) { let [or, r] = [a % P, P], [os, s] = [1n, 0n];
   while (r) { const q = or / r; [or, r] = [r, or - q * r]; [os, s] = [s, os - q * s]; }
   return ((os % P) + P) % P; }
@@ -71,8 +71,8 @@ if (sol.value < 3000000 || usdc < due) {
   process.exit(3);
 }
 const { value: { blockhash } } = await rpc('getLatestBlockhash', [{ commitment: 'finalized' }]);
-// accounts: payer(signer,w), payerAta(w), mint, recipAta(w), recipient, reference, TOKEN, SYSTEM, ATA_PROG
-const keys = [payer, payerAta, USDC, recipAta, recipient, invoice.reference, TOKEN, SYSTEM, ATA_PROG];
+// accounts: payer(signer,w), payerAta(w), recipAta(w), then readonly: mint, recipient, reference, TOKEN, SYSTEM, ATA_PROG
+const keys = [payer, payerAta, recipAta, USDC, recipient, invoice.reference, TOKEN, SYSTEM, ATA_PROG];
 const idx = Object.fromEntries(keys.map((k, i) => [k, i]));
 const ixs = [];
 if (!recipInfo.value) ixs.push({ prog: idx[ATA_PROG],
@@ -83,7 +83,7 @@ ixs.push({ prog: idx[TOKEN],
   accts: [idx[payerAta], idx[USDC], idx[recipAta], idx[payer], idx[invoice.reference]],
   data: Buffer.concat([amt, Buffer.from([6])]) });
 const msg = Buffer.concat([
-  Buffer.from([1, 0, 3]), shortvec(keys.length), ...keys.map(b58d), b58d(blockhash),
+  Buffer.from([1, 0, 6]), shortvec(keys.length), ...keys.map(b58d), b58d(blockhash),
   shortvec(ixs.length),
   ...ixs.flatMap((ix) => [Buffer.from([ix.prog]), shortvec(ix.accts.length), Buffer.from(ix.accts), shortvec(ix.data.length), ix.data]),
 ]);

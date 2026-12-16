@@ -57,7 +57,10 @@ QR encoder: QRCode for JavaScript by Kazuhiko Arase (MIT), in `vendor/`.
 
 ## Evidence checklist (grant tranche 2)
 - [x] Public URL on own hosting: https://lunaslink-v2.pages.dev/
-- [ ] One devnet payment: invoice link, transaction signature, Solana Explorer link
-- [ ] GitHub repo link (or private repo shared with the reviewer)
+- [x] One devnet payment: 1 USDC paid and verified LUNAS on 2026-12-16, signature
+  `5X7GYJLHHudXna54f8zsWwMeSk2xudi6c5hvD65DNnHeKf2LnSdtxgZSwbFh6yGdmaR1t7GEP3SJcwMeZ3kGS7c4`,
+  https://explorer.solana.com/tx/5X7GYJLHHudXna54f8zsWwMeSk2xudi6c5hvD65DNnHeKf2LnSdtxgZSwbFh6yGdmaR1t7GEP3SJcwMeZ3kGS7c4?cluster=devnet
+  (details in DEVNET_PROOF.md)
+- [x] GitHub repo link: https://github.com/ajinomotosasha/lunaslink
 - [ ] AI coding subscription receipt(s) totalling $200
 - [ ] 60-90s demo: create invoice -> pay -> LUNAS stamp -> explorer proof

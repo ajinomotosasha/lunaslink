@@ -1,6 +1,10 @@
 # Devnet proof
 
-Status: invoice created 2026-12-16, payment pending faucet funding. Test money only.
+Status: PAID and verified LUNAS on 2026-12-16. Test money only (devnet).
+
+- Transaction signature: `5X7GYJLHHudXna54f8zsWwMeSk2xudi6c5hvD65DNnHeKf2LnSdtxgZSwbFh6yGdmaR1t7GEP3SJcwMeZ3kGS7c4`
+- Explorer: https://explorer.solana.com/tx/5X7GYJLHHudXna54f8zsWwMeSk2xudi6c5hvD65DNnHeKf2LnSdtxgZSwbFh6yGdmaR1t7GEP3SJcwMeZ3kGS7c4?cluster=devnet
+- Verified by the app logic: state `paid`, received 1000000 units of 1000000 due (1 USDC), slot 533778245.
 
 - Live app: https://lunaslink-v2.pages.dev/
 - Invoice (1 devnet USDC): https://lunaslink-v2.pages.dev/#/pay/eyJ2IjoxLCJuZXR3b3JrIjoiZGV2bmV0IiwicmVjaXBpZW50IjoiQmZoMXhHNVZkZXBRVG10dkQ4NTl4S3plalFYN1Vtd0pFVWIyQWhBaTY5OEUiLCJyZWZlcmVuY2UiOiJHdkFMYzZXWmhLQWVmbmRIUXhGcFZGVjN2ZmF2N1VqN2NNbWZLdVh4aWIxWSIsImFtb3VudCI6IjEiLCJmcm9tIjoiRGV2aXJ1Y2hpIiwibWVtbyI6Ikx1bmFzTGluayBkZXZuZXQgcHJvb2YgaW52b2ljZSIsImNyZWF0ZWRBdCI6MTc5NzQ0MTc5NDk0MiwiZXhwaXJlc0F0IjoxODAwMDMzNzk0OTQyfQ
