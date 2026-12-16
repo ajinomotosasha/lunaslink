@@ -1,5 +1,5 @@
 import { NETWORKS } from './config.js';
-import { validateInvoice, encodeInvoice, decodeInvoice, newReference, payUrl, isExpired, invoicesCsv, fromUnits } from './core.js';
+import { validateInvoice, encodeInvoice, decodeInvoice, newReference, payUrl, isExpired, invoicesCsv, fromUnits, base58Encode, invoiceSigningBytes, verifyInvoiceSignature } from './core.js';
 import { findPayment, findPaymentDetail } from './rpc.js';
 import { QRCode, ECL } from '../vendor/qrcode.js';
 
@@ -62,6 +62,7 @@ function homeView() {
     h('option', { value: '0', textContent: 'No expiry' }),
     h('option', { value: '7', textContent: 'Expires in 7 days' }),
     h('option', { value: '30', textContent: 'Expires in 30 days' }));
+  const sign = h('input', { type: 'checkbox', name: 'sign' });
   const error = h('p', { className: 'error', role: 'alert' });
 
   const form = h('form', { className: 'sheet' },
@@ -71,20 +72,36 @@ function homeView() {
     field('Your Solana wallet address', recipient, 'Money goes straight here. LunasLink never holds it.'),
     field('Network', network),
     field('Expiry', expiry),
+    h('label', { className: 'check' }, sign,
+      h('span', { textContent: 'Sign with my wallet (optional, proves this invoice came from the recipient wallet)' })),
     error,
     h('button', { type: 'submit', textContent: 'Create invoice' }),
   );
 
-  form.addEventListener('submit', (event) => {
+  form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    error.textContent = '';
     try {
-      const invoice = validateInvoice({
+      let invoice = validateInvoice({
         v: 1, network: network.value, recipient: recipient.value.trim(),
         reference: newReference(), amount: amount.value.replace(',', '.'),
         from: from.value, memo: memo.value,
         createdAt: Date.now(),
         ...(Number(expiry.value) ? { expiresAt: Date.now() + Number(expiry.value) * 86400000 } : {}),
       });
+      if (sign.checked) {
+        // Signing happens inside the wallet; LunasLink never sees a key and
+        // this is a message signature, not a transaction or payment.
+        const provider = window.phantom?.solana ?? window.solana;
+        if (!provider?.signMessage) throw new Error('No Solana wallet found in this browser. Untick signing, or open this page in your wallet browser.');
+        const { publicKey } = await provider.connect();
+        if (publicKey.toString() !== invoice.recipient) {
+          throw new Error('Connected wallet is not the recipient address above. Switch wallet or fix the address.');
+        }
+        const signed = await provider.signMessage(invoiceSigningBytes(invoice), 'utf8');
+        const sigBytes = signed?.signature ?? signed;
+        invoice = validateInvoice({ ...invoice, signer: invoice.recipient, sig: base58Encode(Uint8Array.from(sigBytes)) });
+      }
       const saved = save([{ invoice, signature: null }, ...load()]);
       if (!saved) alert('This browser blocks storage. Copy the invoice link before closing the page.');
       location.hash = `#/pay/${encodeInvoice(invoice)}`;
@@ -165,6 +182,15 @@ function payView(invoice) {
   const url = payUrl(invoice);
   const link = linkFor(invoice);
   const status = h('p', { className: 'waiting', role: 'status', textContent: 'Waiting for payment' });
+  const sigStatus = h('p', { className: 'sig', role: 'status',
+    textContent: invoice.sig ? 'Checking invoice signature…' : 'Unsigned invoice — confirm the wallet address with the person billing you.' });
+  if (invoice.sig) verifyInvoiceSignature(invoice).then((ok) => {
+    sigStatus.textContent = ok === true
+      ? '✓ Signed by the recipient wallet. Amount, address and memo cannot be changed without breaking the signature.'
+      : ok === false
+        ? '⚠ Signature does not match this invoice. Do not pay; ask for a new link.'
+        : 'Signature present, but this browser cannot verify it. Confirm the wallet address before paying.';
+  });
   const actions = h('div', { className: 'pay' },
     qrSvg(url),
     h('p', { textContent: 'Scan with a Solana Pay wallet.' }),
@@ -180,7 +206,7 @@ function payView(invoice) {
     h('dl', {},
       h('dt', { textContent: 'Paid to' }), h('dd', { className: 'mono', title: invoice.recipient, textContent: short(invoice.recipient) }),
       h('dt', { textContent: 'Network' }), h('dd', { textContent: network.label })),
-    actions, status,
+    sigStatus, actions, status,
   );
 
   const mine = session;

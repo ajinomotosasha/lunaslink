@@ -77,7 +77,43 @@ export function validateInvoice(raw) {
     }
   }
   if (out.createdAt && out.expiresAt && out.expiresAt <= out.createdAt) throw new Error('Invoice expiry is damaged.');
+  // Optional wallet signature: signer must be the recipient, signature is
+  // 64-byte Ed25519 (base58). Presence alone proves nothing; see
+  // verifyInvoiceSignature. Unsigned invoices stay valid for compatibility.
+  if (raw.sig !== undefined || raw.signer !== undefined) {
+    if (raw.signer !== out.recipient) throw new Error('Invoice signer is not the recipient.');
+    let sig;
+    try { sig = base58Decode(String(raw.sig ?? '')); } catch { throw new Error('Invoice signature is damaged.'); }
+    if (sig.length !== 64) throw new Error('Invoice signature is damaged.');
+    out.signer = raw.signer;
+    out.sig = raw.sig;
+  }
   return out;
+}
+
+// Exact bytes a wallet signs. Domain-prefixed so this signature can never be
+// replayed as a Solana transaction or another app's message. Built only from
+// the validated, unsigned fields in a fixed order.
+export function invoiceSigningBytes(invoice) {
+  const { v, network, recipient, reference, amount, from, memo, createdAt, expiresAt } = validateInvoice(invoice);
+  const body = { v, network, recipient, reference, amount, from, memo };
+  if (createdAt !== undefined) body.createdAt = createdAt;
+  if (expiresAt !== undefined) body.expiresAt = expiresAt;
+  return new TextEncoder().encode(`LunasLink invoice v1\n${JSON.stringify(body)}`);
+}
+
+// True/false when this runtime can check Ed25519, null when it cannot
+// (caller must say "not verified here", never claim signed). No private key
+// is ever handled: signing happens inside the user's wallet.
+export async function verifyInvoiceSignature(invoice) {
+  const inv = validateInvoice(invoice);
+  if (!inv.sig) return false;
+  try {
+    const key = await crypto.subtle.importKey('raw', base58Decode(inv.signer), { name: 'Ed25519' }, false, ['verify']);
+    return await crypto.subtle.verify({ name: 'Ed25519' }, key, base58Decode(inv.sig), invoiceSigningBytes(inv));
+  } catch {
+    return null;
+  }
 }
 
 export function encodeInvoice(invoice) {

@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { NETWORKS } from '../src/config.js';
 import { base58Encode, base58Decode, isAddress, toUnits, fromUnits, newReference,
-  validateInvoice, encodeInvoice, decodeInvoice, payUrl, isPayment, paymentDetail, isExpired, invoicesCsv } from '../src/core.js';
+  validateInvoice, encodeInvoice, decodeInvoice, payUrl, isPayment, paymentDetail, isExpired, invoicesCsv,
+  invoiceSigningBytes, verifyInvoiceSignature } from '../src/core.js';
 import { findPayment } from '../src/rpc.js';
+import { generateKeyPairSync, sign as edSign } from 'node:crypto';
 
 const wallet = newReference();
 const invoice = validateInvoice({ v: 1, network: 'devnet', recipient: wallet,
@@ -32,8 +34,20 @@ test('amounts are exact', () => {
   }
 });
 
-test('invoice link round-trips, including unicode', () => {
+test('invoice link round-trips, including unicode', async () => {
   assert.deepEqual(decodeInvoice(encodeInvoice(invoice)), invoice);
+  // Optional wallet signature: recipient signs the exact invoice bytes.
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const recipient = base58Encode(Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url'));
+  const unsigned = validateInvoice({ ...invoice, recipient });
+  const sig = base58Encode(edSign(null, invoiceSigningBytes(unsigned), privateKey));
+  const signed = validateInvoice({ ...unsigned, signer: recipient, sig });
+  assert.deepEqual(decodeInvoice(encodeInvoice(signed)), signed);
+  assert.equal(await verifyInvoiceSignature(signed), true);
+  // Changing any signed field breaks it; unsigned is never "verified".
+  assert.equal(await verifyInvoiceSignature({ ...signed, amount: '1' }), false);
+  assert.equal(await verifyInvoiceSignature({ ...signed, memo: 'other work' }), false);
+  assert.equal(await verifyInvoiceSignature(unsigned), false);
 });
 
 test('damaged or hostile links are rejected', () => {
@@ -41,6 +55,9 @@ test('damaged or hostile links are rejected', () => {
   assert.throws(() => decodeInvoice(encodeInvoice({ ...invoice, network: 'constructor' })));
   assert.throws(() => decodeInvoice(encodeInvoice({ ...invoice, recipient: 'me' })));
   assert.throws(() => decodeInvoice(encodeInvoice({ ...invoice, memo: 'x'.repeat(141) })));
+  // A signature from anyone but the recipient, or a damaged one, is rejected.
+  assert.throws(() => validateInvoice({ ...invoice, signer: newReference(), sig: base58Encode(new Uint8Array(64)) }));
+  assert.throws(() => validateInvoice({ ...invoice, signer: invoice.recipient, sig: 'abc' }));
 });
 
 test('Solana Pay URL carries token, reference and encoded text', () => {

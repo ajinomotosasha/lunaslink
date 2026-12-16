@@ -114,3 +114,6 @@ dd { margin: 0; text-align: right; }
 .tag { font-size: 0.8rem; color: var(--muted); }
 .status { font-weight: 700; color: var(--muted); }
 .status[data-state="paid"] { color: var(--stamp); }
+.check { display: flex; gap: 10px; align-items: flex-start; font-weight: 400; }
+.check input { width: auto; margin-top: 4px; }
+.sig { color: var(--muted); font-size: 0.92rem; margin: 12px 0 0; overflow-wrap: anywhere; }
