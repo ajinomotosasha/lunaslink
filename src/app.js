@@ -1,6 +1,7 @@
 import { NETWORKS } from './config.js';
 import { validateInvoice, encodeInvoice, decodeInvoice, newReference, payUrl, isExpired, invoicesCsv, fromUnits, base58Encode, invoiceSigningBytes, verifyInvoiceSignature } from './core.js';
 import { findPayment, findPaymentDetail, checkRecipientAta } from './rpc.js';
+import { detectWallets, payWithBrowserWallet } from './wallet.js';
 import { QRCode, ECL } from '../vendor/qrcode.js';
 
 const app = document.querySelector('#app');
@@ -202,7 +203,6 @@ function markPaid(reference, signature) {
 
 function payView(invoice) {
   const network = NETWORKS[invoice.network];
-  const url = payUrl(invoice);
   const link = linkFor(invoice);
   const status = h('p', { className: 'waiting', role: 'status', textContent: 'Waiting for payment' });
   const sigStatus = h('p', { className: invoice.sig ? 'sig' : 'banner-warn', role: 'alert',
@@ -224,11 +224,43 @@ function payView(invoice) {
       : `⚠ Recipient has no USDC account yet (${short(ata)}). Some mobile wallets fail here instead of creating it; the payer wallet may need to create it (small rent deposit) or the recipient should receive a tiny USDC amount first.`;
   }).catch(() => { ataStatus.textContent = 'Could not check the recipient USDC account (RPC unreachable).'; });
   const rpcStatus = h('p', { className: 'rpc', role: 'status', textContent: 'Checking Solana…' });
-  const actions = h('div', { className: 'pay' },
-    qrSvg(url),
-    h('p', { textContent: 'Scan with a Solana Pay wallet.' }),
-    h('a', { className: 'button', href: url, textContent: 'Open in wallet' }),
-  );
+  const walletStatus = h('p', { className: 'rpc', role: 'status' });
+  // QR for phones, browser-wallet button for desktop reviewers who would
+  // otherwise have to scan their own laptop screen. `amount` is the full
+  // invoice first, then the exact remainder after a part payment.
+  const makeActions = (amount, scanText) => {
+    const url = payUrl(invoice, amount);
+    const wallets = detectWallets(window);
+    const walletBtn = h('button', { type: 'button',
+      textContent: wallets.length
+        ? `Pay with Browser Wallet (${wallets[0].name}) — ${amount} USDC`
+        : `Pay with Browser Wallet — ${amount} USDC` });
+    walletBtn.addEventListener('click', async () => {
+      if (isExpired(invoice)) { walletStatus.textContent = 'This invoice has expired. Ask for a new link before paying.'; return; }
+      walletBtn.disabled = true;
+      walletStatus.textContent = 'Opening wallet… check the amount and network in the wallet prompt before approving.';
+      try {
+        const signature = await payWithBrowserWallet(invoice, amount, { provider: wallets[0]?.provider });
+        walletStatus.replaceChildren(
+          `Payment sent (${signature.slice(0, 8)}…). Waiting for Solana to finalize it below — do not pay again. `,
+          h('a', { href: network.explorer(signature), target: '_blank', rel: 'noreferrer', textContent: 'View transaction' }));
+      } catch (e) {
+        walletStatus.textContent = e?.code === 4001 || /reject/i.test(e?.message ?? '')
+          ? 'Wallet request rejected. Nothing was paid.'
+          : `Browser wallet payment failed: ${e.message}`;
+        walletBtn.disabled = false;
+      }
+    });
+    return [qrSvg(url),
+      h('p', { textContent: scanText }),
+      walletBtn,
+      h('p', { className: 'demo-note', textContent: invoice.network === 'devnet'
+        ? 'Desktop: set your wallet network to Devnet first (test money). Or open the Solana Pay link:'
+        : 'Desktop: make sure your wallet is on Mainnet (real USDC). Or open the Solana Pay link:' }),
+      h('a', { className: 'button quiet-link', href: url, textContent: 'Open in wallet' }),
+      walletStatus];
+  };
+  const actions = h('div', { className: 'pay' }, ...makeActions(invoice.amount, 'Scan with a Solana Pay wallet.')); 
   const share = h('button', { type: 'button', className: 'quiet', textContent: 'Copy invoice link' });
   share.addEventListener('click', () => copy(link, share));
 
@@ -270,10 +302,8 @@ function payView(invoice) {
         // Installments add up on the same reference; point the QR at the
         // remaining amount so a second scan settles exactly, not double-pays.
         const remaining = fromUnits(detail.shortUnits);
-        const remainUrl = payUrl(invoice, remaining);
-        actions.replaceChildren(qrSvg(remainUrl),
-          h('p', { textContent: `Scan to pay the remaining ${remaining} USDC (same invoice, installments add up).` }),
-          h('a', { className: 'button', href: remainUrl, textContent: `Open in wallet — pay remaining ${remaining} USDC` }));
+        actions.replaceChildren(...makeActions(remaining,
+          `Scan to pay the remaining ${remaining} USDC (same invoice, installments add up).`));
         status.textContent = `Partly paid: received ${fromUnits(detail.receivedUnits)} of ${invoice.amount} USDC. Remaining ${remaining} USDC. Not LUNAS yet.`;
       } else {
         status.textContent = isExpired(invoice) ? 'This invoice has expired. Ask for a new link before paying.'

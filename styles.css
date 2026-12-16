@@ -73,6 +73,8 @@ button, .button {
   cursor: pointer;
 }
 .quiet { margin-top: 28px; background: transparent; color: var(--carbon); }
+.quiet-link { background: transparent; color: var(--carbon); }
+button:disabled { opacity: 0.55; cursor: wait; }
 .error { color: var(--stamp); font-weight: 600; }
 .error:empty { display: none; }
 .back { display: block; text-align: center; margin-top: 16px; }

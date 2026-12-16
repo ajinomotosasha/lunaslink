@@ -12,14 +12,16 @@ No backend, no custom program, no custody, no dependencies to install.
 2. LunasLink creates a link holding the invoice and a random **reference** key.
 3. Optionally, the freelancer signs the invoice with the recipient wallet (a message signature,
    not a transaction). The pay page then verifies that amount, address and memo are unchanged.
-4. The client scans the QR code (a Solana Pay transfer request) and pays.
+4. The client scans the QR code (a Solana Pay transfer request), opens the Solana Pay link, or
+   clicks **Pay with Browser Wallet** on desktop (Phantom / Solflare / Backpack extension; the
+   transaction is built locally with no web3.js dependency and signed inside the wallet).
 5. The app looks up finalized transactions containing that reference. It shows LUNAS only if one
    succeeded and raised the recipient's USDC balance by at least the invoiced amount.
 
 ## Run
 
     npm start      # http://localhost:5173 (needs Python 3)
-    npm test       # 26 tests, needs Node 20 or newer; CI runs them on Node 20 and 22
+    npm test       # 30 tests, needs Node 20 or newer; CI runs them on Node 20 and 22
 
 ## Test on devnet
 
