@@ -19,7 +19,7 @@ No backend, no custom program, no custody, no dependencies to install.
 ## Run
 
     npm start      # http://localhost:5173 (needs Python 3)
-    npm test       # 12 tests, needs Node 20 or newer; CI runs them on Node 20 and 22
+    npm test       # 26 tests, needs Node 20 or newer; CI runs them on Node 20 and 22
 
 ## Test on devnet
 
@@ -49,16 +49,33 @@ The folder is a static site. Upload it as is to Vercel, Netlify, Cloudflare Page
 
 ## Limits
 
-- One payment per invoice; partial payments are not added up.
+- Partial payments add up across transactions on the same reference (BigInt micro-USDC);
+  the pay page re-points the QR at the exact remaining amount.
 - Invoice history lives in one browser only.
 - Signing is optional. An unsigned link can be made by anyone with any name, so a payer should
-  check the wallet address with the person billing them. A signed link proves the recipient wallet
-  approved those exact terms; it does not prove the name is a real-world identity. Browsers without
-  Ed25519 WebCrypto say the signature could not be verified there instead of claiming it is valid.
+  check the wallet address with the person billing them; unsigned links show a high-contrast
+  UNVERIFIED warning. A signed link proves the recipient wallet approved those exact terms
+  (canonical message binds cluster, mint, reference, amount in micro-USDC and expiry, so a
+  devnet signature cannot replay on mainnet); it does not prove the name is a real-world
+  identity. Browsers without Ed25519 WebCrypto fall back to a pure-JS verifier.
+
+## Settlement safety
+
+- Every finalized signature carrying the reference is scanned (paginated), so reference-spam
+  cannot bury the real payment; failed and non-finalized transactions contribute zero.
+- A payment counts only if the recipient's balance of the official USDC mint for that cluster
+  rose, filtered by mint AND owner, in integer micro-USDC (BigInt, never float).
+- RPC endpoints fail over with a 3.5s timeout, exponential backoff with jitter, and a 60s
+  circuit breaker after 429/503; the pay page shows which endpoint answered and the slot.
+- Invoice text from the URL is rendered with `textContent`/DOM nodes only, never `innerHTML`.
+- The recipient's USDC Associated Token Account is checked at creation and on the pay page.
 
 ## Credits
 
-QR encoder: QRCode for JavaScript by Kazuhiko Arase (MIT), in `vendor/`.
+QR encoder: QRCode for JavaScript by Kazuhiko Arase (MIT), bundled from qrcode-terminal 0.12.0,
+in `vendor/`. Ed25519 verifier: in-repo pure-JS RFC 8032 implementation, `vendor/ed25519.js`.
+SHA-256 checksums for every vendored file are pinned in `vendor/SHA256SUMS` and verified by
+`npm test`.
 
 ## What changed in v0.2
 - Optional invoice expiry (7/30 days) shown as expired instead of "waiting".
@@ -74,6 +91,6 @@ QR encoder: QRCode for JavaScript by Kazuhiko Arase (MIT), in `vendor/`.
   https://explorer.solana.com/tx/5X7GYJLHHudXna54f8zsWwMeSk2xudi6c5hvD65DNnHeKf2LnSdtxgZSwbFh6yGdmaR1t7GEP3SJcwMeZ3kGS7c4?cluster=devnet
   (details in DEVNET_PROOF.md)
 - [x] GitHub repo link: https://github.com/ajinomotosasha/lunaslink
-- [x] CI: GitHub Actions runs the 12 tests on Node 20 and 22 (badge at the top of this README)
+- [x] CI: GitHub Actions runs the tests on Node 20 and 22 (badge at the top of this README)
 - [ ] AI coding subscription receipt(s) totalling $200
 - [x] 60-90s demo (62s): create invoice -> pay -> LUNAS stamp -> explorer proof: https://muse.ai/files/1467040979834508/1028732009696583/h1kujwfw5sd9t3vg5npu9myt/lunaslink-demo.mp4

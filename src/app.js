@@ -41,8 +41,19 @@ function qrSvg(text) {
   const n = qr.getModuleCount();
   let d = '';
   for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + 4} ${r + 4}h1v1h-1z`;
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${n + 8} ${n + 8}`);
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Payment QR code');
+  svg.setAttribute('shape-rendering', 'crispEdges');
+  const rect = document.createElementNS(NS, 'rect');
+  rect.setAttribute('width', '100%'); rect.setAttribute('height', '100%'); rect.setAttribute('fill', '#fff');
+  const path = document.createElementNS(NS, 'path');
+  path.setAttribute('d', d); path.setAttribute('fill', '#000');
+  svg.append(rect, path);
   const box = h('div', { className: 'qr' });
-  box.innerHTML = `<svg viewBox="0 0 ${n + 8} ${n + 8}" role="img" aria-label="Payment QR code" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
+  box.append(svg);
   return box;
 }
 
@@ -77,7 +88,7 @@ function homeView() {
     field('Network', network),
     field('Expiry', expiry),
     h('label', { className: 'check' }, sign,
-      h('span', { textContent: 'Sign with my wallet (optional, proves this invoice came from the recipient wallet)' })),
+      h('span', { textContent: 'Sign with my wallet (recommended: proves this invoice came from the recipient wallet; unsigned links show a warning)' })),
     error,
     h('button', { type: 'submit', textContent: 'Create invoice' }),
   );
@@ -93,6 +104,12 @@ function homeView() {
         createdAt: Date.now(),
         ...(Number(expiry.value) ? { expiresAt: Date.now() + Number(expiry.value) * 86400000 } : {}),
       });
+      // ATA pre-flight: warn before the link exists if the recipient has no
+      // USDC account yet, instead of the payer's wallet failing at scan time.
+      try {
+        const { exists } = await checkRecipientAta(invoice);
+        if (!exists && !confirm('This wallet has no USDC account yet. Some mobile wallets fail when paying it. Receive a tiny USDC amount first, or continue anyway?')) return;
+      } catch { /* RPC unreachable: pay page re-checks; do not block creation */ }
       if (sign.checked) {
         // Signing happens inside the wallet; LunasLink never sees a key and
         // this is a message signature, not a transaction or payment.
@@ -233,7 +250,7 @@ function payView(invoice) {
       const detail = await findPaymentDetail(invoice);
       const signature = detail.signature && (detail.state === 'paid' || detail.state === 'overpaid') ? detail.signature : null;
       if (mine !== session) return;
-      rpcStatus.textContent = `Checked via ${detail.rpcHost}${detail.attempts.length ? ` (fallback after ${detail.attempts.map((a) => a.rpcHost).join(', ')} failed)` : ''} · ${new Date().toLocaleTimeString()}`;
+      rpcStatus.textContent = `RPC: connected · ${detail.rpcHost}${detail.slot ? ` · slot #${detail.slot}` : ''} · checked via ${detail.rpcHost}${detail.attempts.length ? ` (fallback after ${detail.attempts.map((a) => a.rpcHost).join(', ')} failed)` : ''} · ${new Date().toLocaleTimeString()}`;
       if (signature) {
         markPaid(invoice.reference, signature);
         actions.remove();

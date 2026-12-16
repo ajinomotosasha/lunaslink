@@ -116,7 +116,9 @@ test('recipient ATA: derivation matches the devnet proof wallet, existence check
   assert.equal(a.ata, await associatedTokenAddress(wallet, mint));
   assert.equal(missing.calls[0].params[0], a.ata);
 
-  const present = mockRpc({ getAccountInfo: { value: { lamports: 2039280 } } });
+  const present = mockRpc({ getAccountInfo: { value: { lamports: 2039280,
+    owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+    data: { parsed: { info: { mint, owner: wallet } } } } } });
   const b = await checkRecipientAta(invoice, present.fetchImpl, ['https://rpc.example']);
   assert.equal(b.exists, true);
 });

@@ -92,15 +92,27 @@ export function validateInvoice(raw) {
   return out;
 }
 
-// Exact bytes a wallet signs. Domain-prefixed so this signature can never be
-// replayed as a Solana transaction or another app's message. Built only from
-// the validated, unsigned fields in a fixed order.
+// Exact bytes a wallet signs. Canonical, line-oriented, domain-separated and
+// cluster-bound: a devnet signature can never replay on mainnet, and every
+// free-text value is JSON-escaped so field boundaries cannot be shifted
+// (amount "10" + memo "5" can never collide with amount "1" + memo "05").
+// Amount is bound as integer micro-USDC, mint and reference are explicit.
 export function invoiceSigningBytes(invoice) {
-  const { v, network, recipient, reference, amount, from, memo, createdAt, expiresAt } = validateInvoice(invoice);
-  const body = { v, network, recipient, reference, amount, from, memo };
-  if (createdAt !== undefined) body.createdAt = createdAt;
-  if (expiresAt !== undefined) body.expiresAt = expiresAt;
-  return new TextEncoder().encode(`LunasLink invoice v1\n${JSON.stringify(body)}`);
+  const inv = validateInvoice(invoice);
+  const cluster = inv.network === 'mainnet' ? 'mainnet-beta' : 'devnet';
+  const lines = [
+    'LUNASLINK_INVOICE_V1',
+    `cluster: ${cluster}`,
+    `reference: ${inv.reference}`,
+    `recipient: ${inv.recipient}`,
+    `mint: ${NETWORKS[inv.network].usdcMint}`,
+    `amount_micro: ${toUnits(inv.amount)}`,
+    `expires_at: ${inv.expiresAt ?? 0}`,
+    `created_at: ${inv.createdAt ?? 0}`,
+    `from: ${JSON.stringify(inv.from)}`,
+    `memo: ${JSON.stringify(inv.memo)}`,
+  ];
+  return new TextEncoder().encode(lines.join('\n'));
 }
 
 // True/false when this runtime can check Ed25519, null when it cannot
@@ -148,45 +160,51 @@ export function payUrl(invoice, amount = invoice.amount) {
   return `solana:${invoice.recipient}?` + params.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
 }
 
-// True only if this transaction succeeded, carries the invoice reference, and
-// raised the recipient's USDC balance by at least the invoiced amount.
-export function isPayment(tx, invoice) {
-  if (!tx?.meta || tx.meta.err !== null) return false;
-  const loaded = tx.meta.loadedAddresses;
-  const keys = [
-    ...tx.transaction.message.accountKeys,
-    ...(loaded?.writable ?? []),
-    ...(loaded?.readonly ?? []),
-  ];
-  if (!keys.includes(invoice.reference)) return false;
-
+// Sum of the recipient's official-USDC balance in one balance list. Both
+// mint AND owner are locked, decimals must be 6, and the raw amount string
+// must be a plain integer: a fake "USDC" mint, another owner's account, or a
+// malformed entry contributes exactly zero, never an exception.
+function recipientUsdcUnits(balances, invoice) {
   const mint = NETWORKS[invoice.network].usdcMint;
-  const total = (balances = []) => balances
-    .filter((b) => b.mint === mint && b.owner === invoice.recipient)
-    .reduce((sum, b) => sum + BigInt(b.uiTokenAmount.amount), 0n);
-
-  return total(tx.meta.postTokenBalances) - total(tx.meta.preTokenBalances) >= toUnits(invoice.amount);
+  let sum = 0n;
+  for (const b of balances ?? []) {
+    if (b?.mint !== mint || b?.owner !== invoice.recipient) continue;
+    const raw = b.uiTokenAmount?.amount;
+    if (b.uiTokenAmount?.decimals !== undefined && b.uiTokenAmount.decimals !== USDC_DECIMALS) continue;
+    if (typeof raw !== 'string' || !/^\d+$/.test(raw)) continue;
+    sum += BigInt(raw);
+  }
+  return sum;
 }
 
+function carriesReference(tx, invoice) {
+  const loaded = tx.meta.loadedAddresses;
+  const keys = [...(tx.transaction?.message?.accountKeys ?? []),
+    ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
+  return keys.some((k) => (typeof k === 'string' ? k : k?.pubkey) === invoice.reference);
+}
+
+// True only if this transaction succeeded, carries the invoice reference, and
+// raised the recipient's official USDC balance by at least the invoiced amount.
+export function isPayment(tx, invoice) {
+  return paymentDetail(tx, invoice).state === 'paid' || paymentDetail(tx, invoice).state === 'overpaid';
+}
 
 export function isExpired(invoice, now = Date.now()) {
   return Boolean(invoice.expiresAt && now > invoice.expiresAt);
 }
 
 // Detailed verdict for one transaction. Never calls an underpayment "paid".
+// Failed (meta.err) and wrong-reference transactions contribute zero.
 export function paymentDetail(tx, invoice) {
-  if (!tx?.meta || tx.meta.err !== null) return { state: 'failed', receivedUnits: 0n };
-  const loaded = tx.meta.loadedAddresses;
-  const keys = [...tx.transaction.message.accountKeys, ...(loaded?.writable ?? []), ...(loaded?.readonly ?? [])];
-  if (!keys.includes(invoice.reference)) return { state: 'wrong-reference', receivedUnits: 0n };
-  const mint = NETWORKS[invoice.network].usdcMint;
-  const total = (balances = []) => balances.filter((b) => b.mint === mint && b.owner === invoice.recipient)
-    .reduce((s, b) => s + BigInt(b.uiTokenAmount.amount), 0n);
-  const receivedUnits = total(tx.meta.postTokenBalances) - total(tx.meta.preTokenBalances);
-  const due = toUnits(invoice.amount);
-  const state = receivedUnits >= due ? (receivedUnits > due ? 'overpaid' : 'paid')
+  const dueUnits = toUnits(invoice.amount);
+  if (!tx?.meta || tx.meta.err !== null) return { state: 'failed', receivedUnits: 0n, dueUnits, shortUnits: dueUnits };
+  if (!carriesReference(tx, invoice)) return { state: 'wrong-reference', receivedUnits: 0n, dueUnits, shortUnits: dueUnits };
+  const receivedUnits = recipientUsdcUnits(tx.meta.postTokenBalances, invoice)
+    - recipientUsdcUnits(tx.meta.preTokenBalances, invoice);
+  const state = receivedUnits >= dueUnits ? (receivedUnits > dueUnits ? 'overpaid' : 'paid')
     : receivedUnits > 0n ? 'underpaid' : 'unpaid';
-  return { state, receivedUnits, dueUnits: due, shortUnits: receivedUnits < due ? due - receivedUnits : 0n };
+  return { state, receivedUnits, dueUnits, shortUnits: receivedUnits < dueUnits ? dueUnits - receivedUnits : 0n };
 }
 
 const csvCell = (v) => `"${String(v ?? '').replaceAll('"', '""')}"`;
