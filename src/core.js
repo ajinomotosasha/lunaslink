@@ -1,5 +1,6 @@
 // Pure invoice logic: no DOM, no network. Covered by test/core.test.js.
 import { NETWORKS } from './config.js';
+import { verifyEd25519 } from '../vendor/ed25519.js';
 
 const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 export const USDC_DECIMALS = 6;
@@ -108,11 +109,14 @@ export function invoiceSigningBytes(invoice) {
 export async function verifyInvoiceSignature(invoice) {
   const inv = validateInvoice(invoice);
   if (!inv.sig) return false;
+  const sig = base58Decode(inv.sig), pub = base58Decode(inv.signer), msg = invoiceSigningBytes(inv);
   try {
-    const key = await crypto.subtle.importKey('raw', base58Decode(inv.signer), { name: 'Ed25519' }, false, ['verify']);
-    return await crypto.subtle.verify({ name: 'Ed25519' }, key, base58Decode(inv.sig), invoiceSigningBytes(inv));
+    const key = await crypto.subtle.importKey('raw', pub, { name: 'Ed25519' }, false, ['verify']);
+    return await crypto.subtle.verify({ name: 'Ed25519' }, key, sig, msg);
   } catch {
-    return null;
+    // Older Safari / wallet in-app browsers lack WebCrypto Ed25519: fall back
+    // to the pure-JS verifier instead of leaving the invoice unverified.
+    return verifyEd25519(sig, msg, pub);
   }
 }
 
@@ -133,9 +137,9 @@ export function decodeInvoice(data) {
 }
 
 // Solana Pay transfer request URL.
-export function payUrl(invoice) {
+export function payUrl(invoice, amount = invoice.amount) {
   const params = [
-    ['amount', invoice.amount],
+    ['amount', amount],
     ['spl-token', NETWORKS[invoice.network].usdcMint],
     ['reference', invoice.reference],
     ['label', invoice.from],
@@ -195,4 +199,72 @@ export function invoicesCsv(items) {
     signature ? 'paid' : 'open', signature ?? '',
   ]);
   return rows.map((r) => r.map(csvCell).join(',')).join('\n') + '\n';
+}
+
+// Sum every installment that carries this reference. Partial payments add up:
+// two transfers of 10 against a 25.5 invoice are "received 20 of 25.5", and a
+// third transfer of 5.5 settles it. All arithmetic is BigInt base units.
+// entries: [{ signature, tx }] oldest first.
+export function aggregatePayments(entries, invoice) {
+  const dueUnits = toUnits(invoice.amount);
+  let receivedUnits = 0n;
+  const signatures = [];
+  let completingSignature = null;
+  for (const { signature, tx } of entries) {
+    const d = paymentDetail(tx, invoice);
+    if (d.receivedUnits <= 0n) continue; // failed, wrong reference, fake token, or a debit
+    receivedUnits += d.receivedUnits;
+    signatures.push(signature);
+    if (receivedUnits >= dueUnits && !completingSignature) completingSignature = signature;
+  }
+  const state = receivedUnits >= dueUnits
+    ? (receivedUnits > dueUnits ? 'overpaid' : 'paid')
+    : receivedUnits > 0n ? 'underpaid' : 'unpaid';
+  return {
+    state, receivedUnits, dueUnits,
+    shortUnits: receivedUnits < dueUnits ? dueUnits - receivedUnits : 0n,
+    signatures, signature: completingSignature ?? signatures.at(-1) ?? null,
+  };
+}
+
+// Associated Token Account derivation (PDA), so the app can warn before a
+// payer scans the QR if the recipient has no USDC account yet. Some mobile
+// wallets fail on that instead of creating the account.
+const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const ATA_PROGRAM = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+const FIELD_P = 2n ** 255n - 19n;
+const FIELD_D = (() => { // d = -121665/121666 mod p
+  let [or, r, os, t] = [121666n, FIELD_P, 1n, 0n];
+  while (r) { const q = or / r; [or, r] = [r, or - q * r]; [os, t] = [t, os - q * t]; }
+  return ((FIELD_P - (121665n * (((os % FIELD_P) + FIELD_P) % FIELD_P)) % FIELD_P) % FIELD_P);
+})();
+function onCurve(bytes) {
+  let y = 0n;
+  for (let i = 31; i >= 0; i--) y = y * 256n + BigInt(bytes[i]);
+  y &= (1n << 255n) - 1n;
+  if (y >= FIELD_P) return false;
+  const y2 = (y * y) % FIELD_P;
+  // x^2 = (y^2-1)/(d*y^2+1); on-curve iff x^2 is a quadratic residue.
+  let [or, r, os, t] = [(FIELD_D * y2 + 1n) % FIELD_P, FIELD_P, 1n, 0n];
+  while (r) { const q = or / r; [or, r] = [r, or - q * r]; [os, t] = [t, os - q * t]; }
+  const x2 = (((y2 - 1n + FIELD_P) % FIELD_P) * (((os % FIELD_P) + FIELD_P) % FIELD_P)) % FIELD_P;
+  if (x2 === 0n) return true;
+  let e = (FIELD_P - 1n) / 2n, base = x2, res = 1n;
+  while (e) { if (e & 1n) res = res * base % FIELD_P; base = base * base % FIELD_P; e >>= 1n; }
+  return res === 1n;
+}
+
+export async function associatedTokenAddress(owner, mint) {
+  const seeds = [base58Decode(owner), base58Decode(TOKEN_PROGRAM), base58Decode(mint)];
+  for (let bump = 255; bump >= 0; bump--) {
+    const data = new Uint8Array(32 * 3 + 1 + 32 + 21);
+    let off = 0;
+    for (const seed of seeds) { data.set(seed, off); off += 32; }
+    data[off++] = bump;
+    data.set(base58Decode(ATA_PROGRAM), off); off += 32;
+    data.set(new TextEncoder().encode('ProgramDerivedAddress'), off);
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+    if (!onCurve(hash)) return base58Encode(hash);
+  }
+  throw new Error('Could not derive the token account address.');
 }

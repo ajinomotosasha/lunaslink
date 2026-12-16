@@ -1,66 +1,87 @@
 import { NETWORKS } from './config.js';
-import { isPayment, paymentDetail } from './core.js';
+import { aggregatePayments, associatedTokenAddress } from './core.js';
+
+const TIMEOUT_MS = 8000;
 
 async function call(url, method, params, fetchImpl) {
-  const res = await fetchImpl(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-  });
-  if (!res.ok) throw new Error(`RPC returned ${res.status}`);
+  let res;
+  try {
+    res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+        ? AbortSignal.timeout(TIMEOUT_MS) : undefined,
+    });
+  } catch (e) {
+    throw new Error(e?.name === 'TimeoutError' || e?.name === 'AbortError'
+      ? `RPC timed out after ${TIMEOUT_MS / 1000}s` : `RPC unreachable (${e?.message ?? e})`);
+  }
+  if (!res.ok) throw new Error(`RPC returned ${res.status}${res.status === 429 ? ' (rate limited)' : ''}`);
   const body = await res.json();
   if (body.error) throw new Error(body.error.message);
   return body.result;
 }
 
-// Returns the signature of the first finalized transaction that pays the invoice, or null.
-export async function findPayment(invoice, fetchImpl = (...args) => fetch(...args)) {
+export const endpointsFor = (invoice) => {
   const net = NETWORKS[invoice.network];
-  const endpoints = [...new Set([net.rpc, ...(net.rpcFallbacks ?? [])])];
-  let lastError;
-  for (const rpc of endpoints) {
-    try { return await findPaymentAt(invoice, rpc, fetchImpl); }
-    catch (e) { lastError = e; }
-  }
-  throw lastError;
-}
+  return [...new Set([net.rpc, ...(net.rpcFallbacks ?? [])])];
+};
 
-async function findPaymentAt(invoice, rpc, fetchImpl) {
-  const found = await call(rpc, 'getSignaturesForAddress',
-    [invoice.reference, { limit: 100, commitment: 'finalized' }], fetchImpl);
+const hostOf = (url) => { try { return new URL(url).host; } catch { return url; } };
 
-  // Oldest first. A failed or underpaid attempt must not hide a later good one.
-  for (const { signature, err } of [...found].reverse()) {
-    if (err) continue;
-    const tx = await call(rpc, 'getTransaction',
-      [signature, { encoding: 'json', commitment: 'finalized', maxSupportedTransactionVersion: 0 }], fetchImpl);
-    if (isPayment(tx, invoice)) return signature;
-  }
-  return null;
-}
-
-
-// Like findPayment, but also reports the best underpayment seen, so the UI can
-// say "received X of Y" instead of a misleading plain "waiting".
-export async function findPaymentDetail(invoice, fetchImpl = (...args) => fetch(...args)) {
-  const net = NETWORKS[invoice.network];
-  const endpoints = [...new Set([net.rpc, ...(net.rpcFallbacks ?? [])])];
-  let lastError;
+// Try each endpoint in order. The result (or thrown error) always carries
+// which endpoint answered and what failed before it, so the UI can show
+// "checking via X" / "RPC down, retrying" instead of a silent "waiting"
+// that looks identical whether nothing was paid or the node is unreachable.
+async function withFallback(invoice, fetchImpl, endpoints, work) {
+  const attempts = [];
   for (const rpc of endpoints) {
     try {
-      const found = await call(rpc, 'getSignaturesForAddress',
-        [invoice.reference, { limit: 100, commitment: 'finalized' }], fetchImpl);
-      let best = null;
-      for (const { signature, err } of [...found].reverse()) {
-        if (err) continue;
-        const tx = await call(rpc, 'getTransaction',
-          [signature, { encoding: 'json', commitment: 'finalized', maxSupportedTransactionVersion: 0 }], fetchImpl);
-        const d = paymentDetail(tx, invoice);
-        if (d.state === 'paid' || d.state === 'overpaid') return { ...d, signature };
-        if (d.state === 'underpaid' && (!best || d.receivedUnits > best.receivedUnits)) best = { ...d, signature };
-      }
-      return best ?? { state: 'unpaid', receivedUnits: 0n, signature: null };
-    } catch (e) { lastError = e; }
+      const value = await work(rpc);
+      return { ...value, rpc, rpcHost: hostOf(rpc), attempts };
+    } catch (e) {
+      attempts.push({ rpc, rpcHost: hostOf(rpc), error: e.message });
+    }
   }
-  throw lastError;
+  const err = new Error(attempts.map((a) => `${a.rpcHost}: ${a.error}`).join('; '));
+  err.attempts = attempts;
+  throw err;
+}
+
+// Aggregate verdict across every finalized transaction carrying the
+// reference: installments add up (BigInt base units), underpayment is never
+// called paid, and the completing signature is reported for the explorer link.
+export async function findPaymentDetail(invoice, fetchImpl = (...args) => fetch(...args), endpoints = endpointsFor(invoice)) {
+  return withFallback(invoice, fetchImpl, endpoints, async (rpc) => {
+    const found = await call(rpc, 'getSignaturesForAddress',
+      [invoice.reference, { limit: 100, commitment: 'finalized' }], fetchImpl);
+    const entries = [];
+    // Oldest first, so the completing installment is identified correctly.
+    for (const { signature, err } of [...found].reverse()) {
+      if (err) continue;
+      const tx = await call(rpc, 'getTransaction',
+        [signature, { encoding: 'json', commitment: 'finalized', maxSupportedTransactionVersion: 0 }], fetchImpl);
+      if (tx) entries.push({ signature, tx });
+    }
+    return aggregatePayments(entries, invoice);
+  });
+}
+
+// Signature that completed payment (possibly the last installment), or null.
+export async function findPayment(invoice, fetchImpl = (...args) => fetch(...args), endpoints = endpointsFor(invoice)) {
+  const detail = await findPaymentDetail(invoice, fetchImpl, endpoints);
+  return detail.state === 'paid' || detail.state === 'overpaid' ? detail.signature : null;
+}
+
+// Does the recipient already have a USDC Associated Token Account? If not,
+// some mobile wallets fail scanning the QR instead of creating it, so the
+// pay page warns and the freelancer can receive a tiny amount first (or the
+// payer's wallet creates it, which costs the payer a small rent deposit).
+export async function checkRecipientAta(invoice, fetchImpl = (...args) => fetch(...args), endpoints = endpointsFor(invoice)) {
+  const ata = await associatedTokenAddress(invoice.recipient, NETWORKS[invoice.network].usdcMint);
+  return withFallback(invoice, fetchImpl, endpoints, async (rpc) => {
+    const info = await call(rpc, 'getAccountInfo', [ata, { encoding: 'base64' }], fetchImpl);
+    return { ata, exists: Boolean(info?.value) };
+  });
 }

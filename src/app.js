@@ -1,6 +1,6 @@
 import { NETWORKS } from './config.js';
 import { validateInvoice, encodeInvoice, decodeInvoice, newReference, payUrl, isExpired, invoicesCsv, fromUnits, base58Encode, invoiceSigningBytes, verifyInvoiceSignature } from './core.js';
-import { findPayment, findPaymentDetail } from './rpc.js';
+import { findPayment, findPaymentDetail, checkRecipientAta } from './rpc.js';
 import { QRCode, ECL } from '../vendor/qrcode.js';
 
 const app = document.querySelector('#app');
@@ -27,6 +27,10 @@ function save(list) {
   try { localStorage.setItem(STORE, JSON.stringify(list)); return true; } catch { return false; }
 }
 
+// One-click verified demo: the real devnet proof invoice from DEVNET_PROOF.md,
+// already paid 1 USDC, so a reviewer sees the LUNAS stamp + explorer proof
+// without needing faucet funds of their own.
+const DEMO_PAY_HASH = '#/pay/eyJ2IjoxLCJuZXR3b3JrIjoiZGV2bmV0IiwicmVjaXBpZW50IjoiQmZoMXhHNVZkZXBRVG10dkQ4NTl4S3plalFYN1Vtd0pFVWIyQWhBaTY5OEUiLCJyZWZlcmVuY2UiOiJHdkFMYzZXWmhLQWVmbmRIUXhGcFZGVjN2ZmF2N1VqN2NNbWZLdVh4aWIxWSIsImFtb3VudCI6IjEiLCJmcm9tIjoiRGV2aXJ1Y2hpIiwibWVtbyI6Ikx1bmFzTGluayBkZXZuZXQgcHJvb2YgaW52b2ljZSIsImNyZWF0ZWRBdCI6MTc5NzQ0MTc5NDk0MiwiZXhwaXJlc0F0IjoxODAwMDMzNzk0OTQyfQ';
 const linkFor = (invoice) => `${location.origin}${location.pathname}#/pay/${encodeInvoice(invoice)}`;
 const short = (a) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 
@@ -113,6 +117,8 @@ function homeView() {
   return [
     h('h1', { textContent: 'Send a bill. See it turn paid.' }),
     h('p', { className: 'lead', textContent: 'Create a USDC invoice link. Your client pays from any Solana Pay wallet, and the chain confirms it for you.' }),
+    h('a', { className: 'button demo', href: DEMO_PAY_HASH, textContent: '▶ See a verified LUNAS demo (devnet, already paid)' }),
+    h('p', { className: 'demo-note', textContent: 'Opens the real proof invoice: LUNAS stamp, signature check and Solana Explorer link. Test money only, nothing to pay.' }),
     form,
     historyView(),
   ];
@@ -182,15 +188,25 @@ function payView(invoice) {
   const url = payUrl(invoice);
   const link = linkFor(invoice);
   const status = h('p', { className: 'waiting', role: 'status', textContent: 'Waiting for payment' });
-  const sigStatus = h('p', { className: 'sig', role: 'status',
-    textContent: invoice.sig ? 'Checking invoice signature…' : 'Unsigned invoice — confirm the wallet address with the person billing you.' });
+  const sigStatus = h('p', { className: invoice.sig ? 'sig' : 'banner-warn', role: 'alert',
+    textContent: invoice.sig ? 'Checking invoice signature…'
+      : '⚠ UNSIGNED invoice. Anyone can create a link with any name and their own wallet. Only pay if you confirmed this exact wallet address with the person billing you through a channel you trust.' });
   if (invoice.sig) verifyInvoiceSignature(invoice).then((ok) => {
+    sigStatus.className = ok === true ? 'sig ok' : 'banner-warn';
     sigStatus.textContent = ok === true
       ? '✓ Signed by the recipient wallet. Amount, address and memo cannot be changed without breaking the signature.'
       : ok === false
-        ? '⚠ Signature does not match this invoice. Do not pay; ask for a new link.'
-        : 'Signature present, but this browser cannot verify it. Confirm the wallet address before paying.';
+        ? '⚠ Signature does NOT match this invoice. Do not pay; ask for a new link.'
+        : '⚠ Signature present, but this browser cannot verify it. Confirm the wallet address before paying.';
   });
+  const ataStatus = h('p', { className: 'rpc', role: 'status', textContent: 'Checking recipient USDC account…' });
+  checkRecipientAta(invoice).then(({ exists, ata }) => {
+    ataStatus.className = exists ? 'rpc' : 'banner-warn';
+    ataStatus.textContent = exists
+      ? 'Recipient USDC account exists.'
+      : `⚠ Recipient has no USDC account yet (${short(ata)}). Some mobile wallets fail here instead of creating it; the payer wallet may need to create it (small rent deposit) or the recipient should receive a tiny USDC amount first.`;
+  }).catch(() => { ataStatus.textContent = 'Could not check the recipient USDC account (RPC unreachable).'; });
+  const rpcStatus = h('p', { className: 'rpc', role: 'status', textContent: 'Checking Solana…' });
   const actions = h('div', { className: 'pay' },
     qrSvg(url),
     h('p', { textContent: 'Scan with a Solana Pay wallet.' }),
@@ -206,7 +222,7 @@ function payView(invoice) {
     h('dl', {},
       h('dt', { textContent: 'Paid to' }), h('dd', { className: 'mono', title: invoice.recipient, textContent: short(invoice.recipient) }),
       h('dt', { textContent: 'Network' }), h('dd', { textContent: network.label })),
-    sigStatus, actions, status,
+    sigStatus, ataStatus, actions, status, rpcStatus,
   );
 
   const mine = session;
@@ -217,22 +233,40 @@ function payView(invoice) {
       const detail = await findPaymentDetail(invoice);
       const signature = detail.signature && (detail.state === 'paid' || detail.state === 'overpaid') ? detail.signature : null;
       if (mine !== session) return;
+      rpcStatus.textContent = `Checked via ${detail.rpcHost}${detail.attempts.length ? ` (fallback after ${detail.attempts.map((a) => a.rpcHost).join(', ')} failed)` : ''} · ${new Date().toLocaleTimeString()}`;
       if (signature) {
         markPaid(invoice.reference, signature);
         actions.remove();
+        ataStatus.remove();
         sheet.append(h('div', { className: 'stamp', textContent: 'LUNAS' }));
         status.className = 'done';
-        status.replaceChildren('Paid and confirmed on Solana. ',
-          h('a', { href: network.explorer(signature), target: '_blank', rel: 'noreferrer', textContent: 'View transaction' }));
+        const parts = [`Paid and confirmed on Solana (${fromUnits(detail.receivedUnits)} of ${invoice.amount} USDC${detail.signatures.length > 1 ? ` in ${detail.signatures.length} installments` : ''}). `];
+        detail.signatures.forEach((sig, i) => {
+          if (i) parts.push(' · ');
+          parts.push(h('a', { href: network.explorer(sig), target: '_blank', rel: 'noreferrer',
+            textContent: detail.signatures.length > 1 ? `Tx ${i + 1}` : 'View transaction' }));
+        });
+        status.replaceChildren(...parts);
         return;
       }
-      status.textContent = detail.state === 'underpaid'
-        ? `Underpaid: received ${fromUnits(detail.receivedUnits)} of ${invoice.amount} USDC. Do not mark this paid.`
-        : isExpired(invoice) ? 'This invoice has expired. Ask for a new link before paying.'
-        : 'Waiting for payment';
+      if (detail.state === 'underpaid') {
+        // Installments add up on the same reference; point the QR at the
+        // remaining amount so a second scan settles exactly, not double-pays.
+        const remaining = fromUnits(detail.shortUnits);
+        const remainUrl = payUrl(invoice, remaining);
+        actions.replaceChildren(qrSvg(remainUrl),
+          h('p', { textContent: `Scan to pay the remaining ${remaining} USDC (same invoice, installments add up).` }),
+          h('a', { className: 'button', href: remainUrl, textContent: `Open in wallet — pay remaining ${remaining} USDC` }));
+        status.textContent = `Partly paid: received ${fromUnits(detail.receivedUnits)} of ${invoice.amount} USDC. Remaining ${remaining} USDC. Not LUNAS yet.`;
+      } else {
+        status.textContent = isExpired(invoice) ? 'This invoice has expired. Ask for a new link before paying.'
+          : 'Waiting for payment';
+      }
       next = 4000;
-    } catch {
-      status.textContent = 'Could not reach Solana. Trying again. Do not pay twice.';
+    } catch (e) {
+      const tried = e.attempts?.map((a) => `${a.rpcHost} (${a.error})`).join('; ') ?? e.message;
+      status.textContent = 'Payment status unknown — Solana RPC unreachable. This does NOT mean unpaid.';
+      rpcStatus.textContent = `RPC down: ${tried}. Retrying in ${Math.round(Math.min(delay * 2, 30000) / 1000)}s. Do not pay twice.`;
       next = Math.min(delay * 2, 30000);
     }
     setTimeout(() => poll(next), next);
