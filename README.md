@@ -1,0 +1,63 @@
+# LunasLink
+
+USDC invoice links for freelancers, paid with Solana Pay. "Lunas" is Indonesian for "paid in full".
+
+No backend, no custom program, no custody, no dependencies to install.
+
+## How it works
+
+1. The freelancer enters a name, a description, an amount and a wallet address.
+2. LunasLink creates a link holding the invoice and a random **reference** key.
+3. The client scans the QR code (a Solana Pay transfer request) and pays.
+4. The app looks up finalized transactions containing that reference. It shows LUNAS only if one
+   succeeded and raised the recipient's USDC balance by at least the invoiced amount.
+
+## Run
+
+    npm start      # http://localhost:5173 (needs Python 3)
+    npm test       # needs Node 20 or newer
+
+## Test on devnet
+
+1. Switch your wallet to devnet.
+2. Get test SOL at faucet.solana.com and test USDC at faucet.circle.com (the payer needs both).
+3. Create a devnet invoice for a **second** wallet, then pay it from the first.
+
+## Live
+
+https://lunaslink-v2.pages.dev/
+
+## Deploy
+
+The folder is a static site. Upload it as is to Vercel, Netlify, Cloudflare Pages or GitHub Pages.
+
+## Before mainnet
+
+- Put your own RPC URL in `src/config.js`. The public endpoint rate-limits browsers.
+  Any API key there is visible to visitors, so restrict it to your domain.
+- Pay yourself a very small invoice first.
+
+## Limits
+
+- One payment per invoice; partial payments are not added up.
+- Invoice history lives in one browser only.
+- Invoice links are not signed. Anyone can make a link with any name, so a payer should check the
+  wallet address with the person billing them.
+
+## Credits
+
+QR encoder: QRCode for JavaScript by Kazuhiko Arase (MIT), in `vendor/`.
+
+## What changed in v0.2
+- Optional invoice expiry (7/30 days) shown as expired instead of "waiting".
+- Underpayment is reported as "received X of Y", never as paid. Overpayment still counts as paid.
+- History can download CSV, back up invoices to JSON, and restore that backup in another browser.
+  This is portable persistence without a server; there is still no server-side database or accounts.
+- RPC endpoints are a fallback list in `src/config.js`; add your own domain-restricted RPC there.
+
+## Evidence checklist (grant tranche 2)
+- [x] Public URL on own hosting: https://lunaslink-v2.pages.dev/
+- [ ] One devnet payment: invoice link, transaction signature, Solana Explorer link
+- [ ] GitHub repo link (or private repo shared with the reviewer)
+- [ ] AI coding subscription receipt(s) totalling $200
+- [ ] 60-90s demo: create invoice -> pay -> LUNAS stamp -> explorer proof
